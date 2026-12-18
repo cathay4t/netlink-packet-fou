@@ -43,10 +43,22 @@ fn assert_parse_and_emit(raw: &[u8], expected: &FouMessage) {
 /// captured bytes, including the netlink header and resolved family ID.
 #[cfg(not(target_endian = "big"))]
 fn assert_netlink_round_trip(raw: &[u8], expected: &FouMessage) {
+    assert_netlink_round_trip_with_version(raw, expected, 1);
+}
+
+/// Parse a complete netlink packet with the expected generic netlink version
+/// and check that emitting it reproduces the captured bytes.
+#[cfg(not(target_endian = "big"))]
+fn assert_netlink_round_trip_with_version(
+    raw: &[u8],
+    expected: &FouMessage,
+    version: u8,
+) {
     let parsed =
         NetlinkMessage::<GenlMessage<FouMessage>>::deserialize(raw).unwrap();
 
     let mut expected_inner = GenlMessage::from_payload(expected.clone());
+    expected_inner.header.version = version;
     expected_inner.set_resolved_family_id(CAPTURED_FAMILY_ID);
     assert_eq!(parsed.payload, NetlinkPayload::InnerMessage(expected_inner));
 
@@ -534,6 +546,80 @@ fn test_emission_does_not_enforce_request_policy() {
     header.emit(&mut emitted).unwrap();
     message.emit(&mut emitted).unwrap();
     assert_eq!(emitted, captured_payload);
+}
+
+// Complete nlmon capture from Linux 7.3.9 of an explicit FOU_CMD_GET request
+// using generic netlink version 2 and the kernel's version 1 reply. The
+// kernel accepted the request and preserved no alternate version semantics.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_nonstandard_version_round_trip() {
+    #[rustfmt::skip]
+    let request: Vec<u8> = vec![
+        // nlmsghdr: length 36, family ID 0x37, NLM_F_REQUEST,
+        // sequence 504, port ID 0
+        0x24, 0x00, 0x00, 0x00, 0x37, 0x00, 0x01, 0x00,
+        0xf8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 2
+        0x03, 0x02, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5599
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xdf, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip_with_version(
+        &request,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5599),
+            ],
+        ),
+        2,
+    );
+
+    #[rustfmt::skip]
+    let reply: Vec<u8> = vec![
+        // nlmsghdr: length 84, family ID 0x37, sequence 504,
+        // port ID 177357
+        0x54, 0x00, 0x00, 0x00, 0x37, 0x00, 0x00, 0x00,
+        0xf8, 0x01, 0x00, 0x00, 0xcd, 0xb4, 0x02, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5599
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xdf, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 0
+        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: 0
+        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 0
+        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 0.0.0.0
+        0x08, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PEER_V4: 0.0.0.0
+        0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip(
+        &reply,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5599),
+                FouAttribute::PeerPort(0),
+                FouAttribute::IpProtocol(FouIpProtocol::NoProtocol),
+                FouAttribute::EncapType(FouEncapType::Gue),
+                FouAttribute::IfIndex(0),
+                FouAttribute::LocalV4(Ipv4Addr::UNSPECIFIED),
+                FouAttribute::PeerV4(Ipv4Addr::UNSPECIFIED),
+            ],
+        ),
+    );
 }
 
 // Complete nlmon capture from Linux 7.3.9 of a raw FOU_CMD_ADD request

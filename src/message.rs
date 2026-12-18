@@ -69,6 +69,9 @@ impl From<u8> for FouCmd {
 /// attribute enum represents requests and replies, and kernel replies
 /// legitimately contain values that request validation would reject, such as
 /// [`FouIpProtocol::NoProtocol`](crate::FouIpProtocol::NoProtocol) for GUE.
+///
+/// Parsing does not require generic netlink family version 1. The outer
+/// `GenlMessage` preserves the received version for callers which inspect it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FouMessage {
