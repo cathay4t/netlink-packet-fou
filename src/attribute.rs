@@ -8,6 +8,7 @@ use netlink_packet_core::{
     append_bytes, append_i32, append_u16_be, parse_i32, parse_u8, parse_u16_be,
 };
 
+const AF_UNSPEC: u8 = 0;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
 
@@ -32,12 +33,13 @@ const FOU_ENCAP_GUE: u8 = 2;
 
 /// Encapsulation type of a FOU listener, see the `FOU_ENCAP_*` constants of
 /// the kernel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum FouEncap {
+pub enum FouEncapType {
     /// Unspecified encapsulation type, `FOU_ENCAP_UNSPEC`.
     ///
     /// The kernel does not accept this value when adding a listener.
+    #[default]
     Unspec,
     /// Foo over UDP.
     Direct,
@@ -47,7 +49,7 @@ pub enum FouEncap {
     Other(u8),
 }
 
-impl From<u8> for FouEncap {
+impl From<u8> for FouEncapType {
     fn from(value: u8) -> Self {
         match value {
             FOU_ENCAP_UNSPEC => Self::Unspec,
@@ -58,21 +60,26 @@ impl From<u8> for FouEncap {
     }
 }
 
-impl From<FouEncap> for u8 {
-    fn from(value: FouEncap) -> Self {
+impl From<FouEncapType> for u8 {
+    fn from(value: FouEncapType) -> Self {
         match value {
-            FouEncap::Unspec => FOU_ENCAP_UNSPEC,
-            FouEncap::Direct => FOU_ENCAP_DIRECT,
-            FouEncap::Gue => FOU_ENCAP_GUE,
-            FouEncap::Other(value) => value,
+            FouEncapType::Unspec => FOU_ENCAP_UNSPEC,
+            FouEncapType::Direct => FOU_ENCAP_DIRECT,
+            FouEncapType::Gue => FOU_ENCAP_GUE,
+            FouEncapType::Other(value) => value,
         }
     }
 }
 
 /// Address family of a FOU listener, see `FOU_ATTR_AF` of the kernel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FouAddressFamily {
+    /// Unspecified address family (`AF_UNSPEC`).
+    ///
+    /// The kernel does not accept this value when adding a listener.
+    #[default]
+    Unspec,
     /// IPv4 (`AF_INET`).
     Ipv4,
     /// IPv6 (`AF_INET6`).
@@ -84,6 +91,7 @@ pub enum FouAddressFamily {
 impl From<u8> for FouAddressFamily {
     fn from(value: u8) -> Self {
         match value {
+            AF_UNSPEC => Self::Unspec,
             AF_INET => Self::Ipv4,
             AF_INET6 => Self::Ipv6,
             value => Self::Other(value),
@@ -94,6 +102,7 @@ impl From<u8> for FouAddressFamily {
 impl From<FouAddressFamily> for u8 {
     fn from(value: FouAddressFamily) -> Self {
         match value {
+            FouAddressFamily::Unspec => AF_UNSPEC,
             FouAddressFamily::Ipv4 => AF_INET,
             FouAddressFamily::Ipv6 => AF_INET6,
             FouAddressFamily::Other(value) => value,
@@ -118,12 +127,12 @@ pub enum FouAttribute {
     /// number.
     IpProtocol(IpProtocol),
     /// The encapsulation type.
-    Encap(FouEncap),
+    EncapType(FouEncapType),
     /// Process remote checksum offload without `CHECKSUM_PARTIAL`.
     ///
     /// This is an empty-payload flag attribute. Its presence enables the
     /// kernel option.
-    RemcsumNopartial,
+    RemCsumNoPartial,
     /// The local IPv4 address.
     LocalV4(Ipv4Addr),
     /// The local IPv6 address.
@@ -148,8 +157,8 @@ impl Nla for FouAttribute {
             Self::Port(_) => FOU_ATTR_PORT,
             Self::Family(_) => FOU_ATTR_AF,
             Self::IpProtocol(_) => FOU_ATTR_IPPROTO,
-            Self::Encap(_) => FOU_ATTR_TYPE,
-            Self::RemcsumNopartial => FOU_ATTR_REMCSUM_NOPARTIAL,
+            Self::EncapType(_) => FOU_ATTR_TYPE,
+            Self::RemCsumNoPartial => FOU_ATTR_REMCSUM_NOPARTIAL,
             Self::LocalV4(_) => FOU_ATTR_LOCAL_V4,
             Self::LocalV6(_) => FOU_ATTR_LOCAL_V6,
             Self::PeerV4(_) => FOU_ATTR_PEER_V4,
@@ -178,8 +187,8 @@ impl Nla for FouAttribute {
                 })?;
                 out.push(ipproto);
             }
-            Self::Encap(encap) => out.push((*encap).into()),
-            Self::RemcsumNopartial => (),
+            Self::EncapType(encap) => out.push((*encap).into()),
+            Self::RemCsumNoPartial => (),
             Self::LocalV4(addr) | Self::PeerV4(addr) => {
                 append_bytes(out, &addr.octets());
             }
@@ -208,14 +217,14 @@ impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
             FOU_ATTR_IPPROTO => Self::IpProtocol(IpProtocol::from(
                 parse_u8(payload).context("invalid FOU_ATTR_IPPROTO value")?,
             )),
-            FOU_ATTR_TYPE => Self::Encap(
+            FOU_ATTR_TYPE => Self::EncapType(
                 parse_u8(payload)
                     .context("invalid FOU_ATTR_TYPE value")?
                     .into(),
             ),
             FOU_ATTR_REMCSUM_NOPARTIAL => {
                 parse_flag(payload, "FOU_ATTR_REMCSUM_NOPARTIAL")?;
-                Self::RemcsumNopartial
+                Self::RemCsumNoPartial
             }
             FOU_ATTR_LOCAL_V4 => Self::LocalV4(
                 parse_ipv4(payload)

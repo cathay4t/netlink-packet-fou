@@ -9,13 +9,14 @@ the kernel, use the `nl-fou` crate.
 
 ```rust,no_run
 use netlink_packet_fou::{
-    FouAddressFamily, FouAttribute, FouCmd, FouEncap, FouMessage, IpProtocol,
+    FouAddressFamily, FouAttribute, FouCmd, FouEncapType, FouMessage,
+    IpProtocol,
 };
 
 let message = FouMessage::new(FouCmd::Add).with_attributes(vec![
     FouAttribute::Port(5555),
     FouAttribute::Family(FouAddressFamily::Ipv4),
-    FouAttribute::Encap(FouEncap::Direct),
+    FouAttribute::EncapType(FouEncapType::Direct),
     FouAttribute::IpProtocol(IpProtocol::Udp),
 ]);
 ```
