@@ -3,9 +3,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use netlink_packet_core::{
-    DecodeError, DefaultNla, EncodeError, ErrorContext, Nla, NlaBuffer,
-    Parseable, append_bytes, append_i32, append_u16_be, parse_i32, parse_u8,
-    parse_u16_be,
+    DecodeError, DefaultNla, EmitWriter, EncodeError, ErrorContext, Nla,
+    NlaBuffer, Parseable, append_bytes, append_i32, append_u16_be, parse_i32,
+    parse_u8, parse_u16_be,
 };
 
 const AF_INET: u8 = 2;
@@ -127,7 +127,7 @@ impl Nla for FouAttribute {
         }
     }
 
-    fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    fn emit_value(&self, out: &mut EmitWriter<'_>) -> Result<(), EncodeError> {
         match self {
             Self::Port(port) | Self::PeerPort(port) => {
                 append_u16_be(out, *port);
@@ -152,7 +152,7 @@ impl Nla for FouAttribute {
 impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
     fn parse(buf: &NlaBuffer<'a>) -> Result<Self, DecodeError> {
         let payload = buf.value();
-        Ok(match buf.kind() {
+        Ok(match buf.kind_bare() {
             FOU_ATTR_PORT => Self::Port(
                 parse_u16_be(payload).context("invalid FOU_ATTR_PORT value")?,
             ),
