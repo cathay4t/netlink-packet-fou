@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-#[cfg(not(target_endian = "big"))]
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use netlink_packet_core::{
     DecodeErrorKind, DefaultNla, Emitable, EncodeErrorKind, IpProtocol,
-    NLA_F_NESTED, NLA_F_NET_BYTEORDER, Nla, NlaBuffer, Parseable,
-    ParseableParametrized,
+    NLA_F_NESTED, NLA_F_NET_BYTEORDER, NLA_TYPE_MASK, NetlinkMessage,
+    NetlinkPayload, Nla, NlaBuffer, Parseable, ParseableParametrized,
 };
-#[cfg(not(target_endian = "big"))]
-use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
-#[cfg(not(target_endian = "big"))]
-use netlink_packet_generic::GenlMessage;
-use netlink_packet_generic::{GenlFamily, GenlHeader};
+use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use pretty_assertions::assert_eq;
 
 use crate::{
@@ -21,8 +16,9 @@ use crate::{
 };
 
 /// Family ID assigned to `fou` on the `dev` host during the captures below.
-#[cfg(not(target_endian = "big"))]
 const CAPTURED_FAMILY_ID: u16 = 0x37;
+
+const FOU_ATTR_IFINDEX: u16 = 11;
 
 /// Parse `raw` (generic netlink header followed by attributes) and check
 /// that emitting the parsed message reproduces `raw` byte for byte.
@@ -39,23 +35,93 @@ fn assert_parse_and_emit(raw: &[u8], expected: &FouMessage) {
     assert_eq!(&buffer, &raw);
 }
 
+/// Convert native-endian header fields in a little-endian nlmon capture to the
+/// target endianness. Attribute payloads are either network byte order or
+/// byte-sized, except for the native-endian interface index.
+fn native_generic_capture(raw: &[u8]) -> Vec<u8> {
+    let mut native = raw.to_vec();
+    if cfg!(target_endian = "big") {
+        swap_native_capture_word(&mut native, 2, 2);
+        normalize_capture_attributes(&mut native, 4);
+    }
+    native
+}
+
+/// Convert native-endian header fields in a complete little-endian nlmon
+/// capture to the target endianness.
+fn native_netlink_capture(raw: &[u8]) -> Vec<u8> {
+    let mut native = raw.to_vec();
+    if cfg!(target_endian = "big") {
+        for (offset, width) in
+            [(0, 4), (4, 2), (6, 2), (8, 4), (12, 4), (18, 2)]
+        {
+            swap_native_capture_word(&mut native, offset, width);
+        }
+        normalize_capture_attributes(&mut native, 20);
+    }
+    native
+}
+
+fn swap_native_capture_word(raw: &mut [u8], offset: usize, width: usize) {
+    match width {
+        2 => {
+            let value =
+                u16::from_le_bytes(raw[offset..offset + 2].try_into().unwrap());
+            raw[offset..offset + 2].copy_from_slice(&value.to_ne_bytes());
+        }
+        4 => {
+            let value =
+                u32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap());
+            raw[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+        _ => unreachable!("unsupported native capture word width {width}"),
+    }
+}
+
+fn normalize_capture_attributes(raw: &mut [u8], mut offset: usize) {
+    while offset < raw.len() {
+        let len =
+            u16::from_le_bytes(raw[offset..offset + 2].try_into().unwrap());
+        let kind =
+            u16::from_le_bytes(raw[offset + 2..offset + 4].try_into().unwrap());
+        let attr_len = usize::from(len);
+        assert!(attr_len >= 4);
+        let padded_len = (attr_len + 3) & !3;
+        assert!(padded_len <= raw.len() - offset);
+
+        raw[offset..offset + 2].copy_from_slice(&len.to_ne_bytes());
+        raw[offset + 2..offset + 4].copy_from_slice(&kind.to_ne_bytes());
+
+        if kind & NLA_TYPE_MASK == FOU_ATTR_IFINDEX {
+            assert_eq!(attr_len, 8);
+            swap_native_capture_word(raw, offset + 4, 4);
+        }
+        offset += padded_len;
+    }
+}
+
+/// Parse a captured generic netlink payload after translating the
+/// little-endian capture's native words for the current target.
+fn assert_capture_parse_and_emit(raw: &[u8], expected: &FouMessage) {
+    assert_parse_and_emit(&native_generic_capture(raw), expected);
+}
+
 /// Parse a complete netlink packet and check that emitting it reproduces the
 /// captured bytes, including the netlink header and resolved family ID.
-#[cfg(not(target_endian = "big"))]
 fn assert_netlink_round_trip(raw: &[u8], expected: &FouMessage) {
     assert_netlink_round_trip_with_version(raw, expected, 1);
 }
 
 /// Parse a complete netlink packet with the expected generic netlink version
 /// and check that emitting it reproduces the captured bytes.
-#[cfg(not(target_endian = "big"))]
 fn assert_netlink_round_trip_with_version(
     raw: &[u8],
     expected: &FouMessage,
     version: u8,
 ) {
+    let raw = native_netlink_capture(raw);
     let parsed =
-        NetlinkMessage::<GenlMessage<FouMessage>>::deserialize(raw).unwrap();
+        NetlinkMessage::<GenlMessage<FouMessage>>::deserialize(&raw).unwrap();
 
     let mut expected_inner = GenlMessage::from_payload(expected.clone());
     expected_inner.header.version = version;
@@ -82,7 +148,6 @@ fn emit_nla(kind: u16, payload: &[u8]) -> Vec<u8> {
 //
 // The netlink header was removed, leaving the generic netlink header as the
 // first four bytes. On a GUE listener the request omits FOU_ATTR_IPPROTO.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_add_request_ipv4_gue() {
     #[rustfmt::skip]
@@ -104,7 +169,7 @@ fn test_parse_kernel_add_request_ipv4_gue() {
         0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
     ];
 
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Add,
@@ -124,7 +189,6 @@ fn test_parse_kernel_add_request_ipv4_gue() {
 // nlmon capture, using RFC documentation addresses, of the request sent by:
 //
 //   ip -6 fou add port 5556 ipproto 17 local 2001:db8::10
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_add_request_ipv6_direct() {
     #[rustfmt::skip]
@@ -144,7 +208,7 @@ fn test_parse_kernel_add_request_ipv6_direct() {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
     ];
 
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Add,
@@ -165,7 +229,6 @@ fn test_parse_kernel_add_request_ipv6_direct() {
 
 // nlmon capture of the FOU_CMD_GET dump reply for the listener in
 // `test_parse_kernel_add_request_ipv6_direct`.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_reply_ipv6() {
     #[rustfmt::skip]
@@ -193,7 +256,7 @@ fn test_parse_kernel_reply_ipv6() {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     ];
 
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Get,
@@ -217,7 +280,6 @@ fn test_parse_kernel_reply_ipv6() {
 
 // nlmon capture of the FOU_CMD_GET dump reply for the listener in
 // `test_parse_kernel_add_request_ipv4_gue`.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_reply_ipv4_gue() {
     #[rustfmt::skip]
@@ -241,7 +303,7 @@ fn test_parse_kernel_reply_ipv4_gue() {
         0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
     ];
 
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Get,
@@ -261,7 +323,6 @@ fn test_parse_kernel_reply_ipv4_gue() {
 
 // nlmon capture of a raw FOU_CMD_ADD request carrying
 // FOU_ATTR_REMCSUM_NOPARTIAL, which iproute2 has no command-line option for.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_add_request_remcsum_nopartial() {
     #[rustfmt::skip]
@@ -285,7 +346,7 @@ fn test_parse_kernel_add_request_remcsum_nopartial() {
         0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
     ];
 
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Add,
@@ -305,7 +366,6 @@ fn test_parse_kernel_add_request_remcsum_nopartial() {
 
 // nlmon capture of the FOU_CMD_GET dump reply for the listener in
 // `test_parse_kernel_add_request_remcsum_nopartial`.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_reply_remcsum_nopartial() {
     #[rustfmt::skip]
@@ -331,7 +391,7 @@ fn test_parse_kernel_reply_remcsum_nopartial() {
         0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
     ];
 
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Get,
@@ -354,7 +414,6 @@ fn test_parse_kernel_reply_remcsum_nopartial() {
 // FOU_CMD_GET request for the direct listener on port 5598 and its reply.
 // iproute2 has no command which emits this request, so the request was sent
 // directly through a generic netlink socket.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_explicit_get_direct_round_trip() {
     #[rustfmt::skip]
@@ -428,7 +487,6 @@ fn test_netlink_kernel_explicit_get_direct_round_trip() {
 
 // Complete nlmon capture from Linux 7.3.9 of an explicit non-dump
 // FOU_CMD_GET request for the GUE listener on port 5599 and its reply.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_explicit_get_gue_round_trip() {
     #[rustfmt::skip]
@@ -501,7 +559,6 @@ fn test_netlink_kernel_explicit_get_gue_round_trip() {
 // Payload of the FOU_CMD_GET GUE reply captured above. A request carrying an
 // empty IP protocol would fail the kernel policy, but emission must preserve
 // reply values without context-specific validation.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_emission_does_not_enforce_request_policy() {
     #[rustfmt::skip]
@@ -545,13 +602,12 @@ fn test_emission_does_not_enforce_request_policy() {
     };
     header.emit(&mut emitted).unwrap();
     message.emit(&mut emitted).unwrap();
-    assert_eq!(emitted, captured_payload);
+    assert_eq!(emitted, native_generic_capture(&captured_payload));
 }
 
 // Complete nlmon capture from Linux 7.3.9 of an explicit FOU_CMD_GET request
 // using generic netlink version 2 and the kernel's version 1 reply. The
 // kernel accepted the request and preserved no alternate version semantics.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_nonstandard_version_round_trip() {
     #[rustfmt::skip]
@@ -626,7 +682,6 @@ fn test_netlink_kernel_nonstandard_version_round_trip() {
 // carrying NLA_F_NET_BYTEORDER on FOU_ATTR_PORT and the canonical bare-kind
 // reply. The kernel accepted the request, and emission does not retain the
 // redundant flag.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_network_byteorder_flag_canonicalized() {
     #[rustfmt::skip]
@@ -642,6 +697,7 @@ fn test_netlink_kernel_network_byteorder_flag_canonicalized() {
         // FOU_ATTR_PORT | NLA_F_NET_BYTEORDER: 5598
         0x06, 0x00, 0x01, 0x40, 0x15, 0xde, 0x00, 0x00,
     ];
+    let request = native_netlink_capture(&request);
     let parsed =
         NetlinkMessage::<GenlMessage<FouMessage>>::deserialize(&request)
             .unwrap();
@@ -670,7 +726,7 @@ fn test_netlink_kernel_network_byteorder_flag_canonicalized() {
     ];
     let mut emitted = Vec::new();
     parsed.emit(&mut emitted).unwrap();
-    assert_eq!(emitted, canonical_request);
+    assert_eq!(emitted, native_netlink_capture(&canonical_request));
 
     #[rustfmt::skip]
     let reply: Vec<u8> = vec![
@@ -720,7 +776,6 @@ fn test_netlink_kernel_network_byteorder_flag_canonicalized() {
 // Complete nlmon capture from Linux 7.3.9 of a raw FOU_CMD_ADD request
 // carrying FOU_ATTR_REMCSUM_NOPARTIAL. The packet includes the netlink header
 // and the dynamically assigned family ID.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_add_request_round_trip() {
     #[rustfmt::skip]
@@ -769,7 +824,6 @@ fn test_netlink_kernel_add_request_round_trip() {
 
 // Complete nlmon capture from Linux 7.3.9 of the FOU_CMD_GET reply for the
 // listener in `test_netlink_kernel_add_request_round_trip`.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_reply_round_trip() {
     #[rustfmt::skip]
@@ -825,7 +879,6 @@ fn test_netlink_kernel_reply_round_trip() {
 //
 // The listener was created by `ip fou add port 5558 ipproto 17 local
 // 127.0.0.1` before the capture.
-#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_netlink_kernel_del_request_round_trip() {
     #[rustfmt::skip]
@@ -1000,13 +1053,12 @@ fn test_unknown_command_round_trip() {
 }
 
 #[test]
-#[cfg(not(target_endian = "big"))]
 fn test_unknown_attribute_round_trip() {
     let raw: Vec<u8> = vec![
         0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
         0x07, 0x00, 0x63, 0x00, 0x01, 0x02, 0x03, 0x00,
     ];
-    assert_parse_and_emit(
+    assert_capture_parse_and_emit(
         &raw,
         &FouMessage::from_parts(
             FouCmd::Get,
