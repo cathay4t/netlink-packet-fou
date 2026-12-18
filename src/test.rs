@@ -622,6 +622,101 @@ fn test_netlink_kernel_nonstandard_version_round_trip() {
     );
 }
 
+// Complete nlmon capture from Linux 7.3.9 of an explicit FOU_CMD_GET request
+// carrying NLA_F_NET_BYTEORDER on FOU_ATTR_PORT and the canonical bare-kind
+// reply. The kernel accepted the request, and emission does not retain the
+// redundant flag.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_network_byteorder_flag_canonicalized() {
+    #[rustfmt::skip]
+    let request: Vec<u8> = vec![
+        // nlmsghdr: length 36, family ID 0x37, NLM_F_REQUEST,
+        // sequence 503, port ID 0
+        0x24, 0x00, 0x00, 0x00, 0x37, 0x00, 0x01, 0x00,
+        0xf7, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT | NLA_F_NET_BYTEORDER: 5598
+        0x06, 0x00, 0x01, 0x40, 0x15, 0xde, 0x00, 0x00,
+    ];
+    let parsed =
+        NetlinkMessage::<GenlMessage<FouMessage>>::deserialize(&request)
+            .unwrap();
+    let mut expected_inner = GenlMessage::from_payload(FouMessage::from_parts(
+        FouCmd::Get,
+        vec![
+            FouAttribute::Family(FouAddressFamily::Ipv4),
+            FouAttribute::Port(5598),
+        ],
+    ));
+    expected_inner.set_resolved_family_id(CAPTURED_FAMILY_ID);
+    assert_eq!(parsed.payload, NetlinkPayload::InnerMessage(expected_inner));
+
+    #[rustfmt::skip]
+    let canonical_request: Vec<u8> = vec![
+        // nlmsghdr: length 36, family ID 0x37, NLM_F_REQUEST,
+        // sequence 503, port ID 0
+        0x24, 0x00, 0x00, 0x00, 0x37, 0x00, 0x01, 0x00,
+        0xf7, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5598
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xde, 0x00, 0x00,
+    ];
+    let mut emitted = Vec::new();
+    parsed.emit(&mut emitted).unwrap();
+    assert_eq!(emitted, canonical_request);
+
+    #[rustfmt::skip]
+    let reply: Vec<u8> = vec![
+        // nlmsghdr: length 84, family ID 0x37, sequence 503,
+        // port ID 177357
+        0x54, 0x00, 0x00, 0x00, 0x37, 0x00, 0x00, 0x00,
+        0xf7, 0x01, 0x00, 0x00, 0xcd, 0xb4, 0x02, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5598
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xde, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 0
+        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: UDP (17)
+        0x05, 0x00, 0x03, 0x00, 0x11, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_DIRECT
+        0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 0
+        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 0.0.0.0
+        0x08, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PEER_V4: 0.0.0.0
+        0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip(
+        &reply,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5598),
+                FouAttribute::PeerPort(0),
+                FouAttribute::IpProtocol(FouIpProtocol::Protocol(
+                    IpProtocol::Udp,
+                )),
+                FouAttribute::EncapType(FouEncapType::Direct),
+                FouAttribute::IfIndex(0),
+                FouAttribute::LocalV4(Ipv4Addr::UNSPECIFIED),
+                FouAttribute::PeerV4(Ipv4Addr::UNSPECIFIED),
+            ],
+        ),
+    );
+}
+
 // Complete nlmon capture from Linux 7.3.9 of a raw FOU_CMD_ADD request
 // carrying FOU_ATTR_REMCSUM_NOPARTIAL. The packet includes the netlink header
 // and the dynamically assigned family ID.
@@ -925,6 +1020,10 @@ fn test_attribute_type_flags() {
     let raw = emit_nla(1 | NLA_F_NET_BYTEORDER, &5555u16.to_be_bytes());
     let parsed = FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).unwrap();
     assert_eq!(parsed, FouAttribute::Port(5555));
+
+    let mut emitted_port = Vec::new();
+    parsed.emit(&mut emitted_port).unwrap();
+    assert_eq!(emitted_port, emit_nla(1, &5555u16.to_be_bytes()));
 
     let kind = NLA_F_NESTED | NLA_F_NET_BYTEORDER | 100;
     let attribute = FouAttribute::Other(DefaultNla::new(kind, vec![1, 2, 3]));

@@ -11,6 +11,3 @@
 
 - Run the hard-coded capture fixtures on a big-endian target. They are gated on
   little-endian builds, while the dynamic `ifindex` test remains portable.
-- Decide whether known attributes carrying `NLA_F_NET_BYTEORDER` should retain
-  that flag when emitted. Parsing accepts it through `kind_bare()`, while
-  emission currently writes the canonical bare type observed in nlmon captures.

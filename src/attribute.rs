@@ -191,6 +191,11 @@ impl TryFrom<FouIpProtocol> for u8 {
 }
 
 /// An attribute of a FOU generic netlink message.
+///
+/// Known attributes parse through [`Nla::kind_bare`], so input carrying
+/// `NLA_F_NET_BYTEORDER` is accepted. Emission writes the canonical bare kind
+/// observed in kernel nlmon captures because every typed field already fixes
+/// its byte order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FouAttribute {
