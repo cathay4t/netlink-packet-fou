@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: MIT
 
+#[cfg(not(target_endian = "big"))]
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use netlink_packet_core::{Emitable, ParseableParametrized};
+use netlink_packet_core::{
+    DecodeErrorKind, DefaultNla, Emitable, NLA_F_NESTED, NLA_F_NET_BYTEORDER,
+    Nla, NlaBuffer, Parseable, ParseableParametrized,
+};
+#[cfg(not(target_endian = "big"))]
+use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
+#[cfg(not(target_endian = "big"))]
+use netlink_packet_generic::GenlMessage;
 use netlink_packet_generic::{GenlFamily, GenlHeader};
 use pretty_assertions::assert_eq;
 
 use crate::{FouAddressFamily, FouAttribute, FouCmd, FouEncap, FouMessage};
+
+/// Family ID assigned to `fou` on the `dev` host during the captures below.
+#[cfg(not(target_endian = "big"))]
+const CAPTURED_FAMILY_ID: u16 = 0x37;
 
 /// Parse `raw` (generic netlink header followed by attributes) and check
 /// that emitting the parsed message reproduces `raw` byte for byte.
@@ -23,148 +35,554 @@ fn assert_parse_and_emit(raw: &[u8], expected: &FouMessage) {
     assert_eq!(&buffer, &raw);
 }
 
-// nlmon capture of the kernel reply to `sudo ip fou show` in a network
-// namespace holding a IPv4 GUE listener, a IPv6 direct listener and a IPv4
-// GUE listener with `FOU_ATTR_REMCSUM_NOPARTIAL` set. Only the netlink
-// header of each message is purged, the generic netlink header is kept as
-// the first 4 bytes below.
-//
-// The kernel does not mark `FOU_ATTR_PORT` and `FOU_ATTR_PEER_PORT` with
-// `NLA_F_NET_BYTEORDER` (`nla_put_be16()` does not add the flag), therefore
-// the attribute types are plain `0x0001` and `0x000a`.
+/// Parse a complete netlink packet and check that emitting it reproduces the
+/// captured bytes, including the netlink header and resolved family ID.
+#[cfg(not(target_endian = "big"))]
+fn assert_netlink_round_trip(raw: &[u8], expected: &FouMessage) {
+    let parsed =
+        NetlinkMessage::<GenlMessage<FouMessage>>::deserialize(raw).unwrap();
 
-// IPv6 listener created by
-// `ip -6 fou add port 1001 ipproto 17 local 2001:db8::1 -6`.
-// Generic netlink `FOU_CMD_GET` reply with AF, PORT, PEER_PORT, IPPROTO,
-// TYPE, IFINDEX, LOCAL_V6 and PEER_V6.
+    let mut expected_inner = GenlMessage::from_payload(expected.clone());
+    expected_inner.set_resolved_family_id(CAPTURED_FAMILY_ID);
+    assert_eq!(parsed.payload, NetlinkPayload::InnerMessage(expected_inner));
+
+    let mut emitted = Vec::new();
+    parsed.emit(&mut emitted).unwrap();
+    assert_eq!(emitted, raw);
+}
+
+fn emit_nla(kind: u16, payload: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    DefaultNla::new(kind, payload.to_vec())
+        .emit(&mut raw)
+        .unwrap();
+    raw
+}
+
+// nlmon capture, using RFC documentation addresses, of the request sent by:
+//
+//   ip fou add port 5555 gue local 192.0.2.10 \
+//       peer 192.0.2.20 peer_port 6666 dev fou-review0
+//
+// The netlink header was removed, leaving the generic netlink header as the
+// first four bytes. On a GUE listener the request omits FOU_ATTR_IPPROTO.
+#[cfg(not(target_endian = "big"))]
 #[test]
-fn test_parse_kernel_reply_ipv6() {
+fn test_parse_kernel_add_request_ipv4_gue() {
+    #[rustfmt::skip]
     let raw: Vec<u8> = vec![
-        0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
-        0x05, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x00, 0x00, // af inet6
-        0x06, 0x00, 0x01, 0x00, 0x03, 0xe9, 0x00, 0x00, // port 1001
-        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, // peer port 0
-        0x05, 0x00, 0x03, 0x00, 0x11, 0x00, 0x00, 0x00, // ipproto udp
-        0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, // direct
-        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, // ifindex 0
-        0x14, 0x00, 0x07, 0x00, 0x20, 0x01, 0x0d,
-        0xb8, // local 2001:db8::1
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x14, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, // peer ::
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_ADD, version 1
+        // FOU_ATTR_PORT: 5555
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb3, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 192.0.2.10
+        0x08, 0x00, 0x06, 0x00, 0xc0, 0x00, 0x02, 0x0a,
+        // FOU_ATTR_PEER_V4: 192.0.2.20
+        0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
+        // FOU_ATTR_PEER_PORT: 6666
+        0x06, 0x00, 0x0a, 0x00, 0x1a, 0x0a, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 3
+        0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
     ];
 
     assert_parse_and_emit(
         &raw,
-        &FouMessage {
-            cmd: FouCmd::Get,
-            attributes: vec![
+        &FouMessage::from_parts(
+            FouCmd::Add,
+            vec![
+                FouAttribute::Port(5555),
+                FouAttribute::Encap(FouEncap::Gue),
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
+                FouAttribute::PeerV4(Ipv4Addr::new(192, 0, 2, 20)),
+                FouAttribute::PeerPort(6666),
+                FouAttribute::IfIndex(3),
+            ],
+        ),
+    );
+}
+
+// nlmon capture, using RFC documentation addresses, of the request sent by:
+//
+//   ip -6 fou add port 5556 ipproto 17 local 2001:db8::10
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_parse_kernel_add_request_ipv6_direct() {
+    #[rustfmt::skip]
+    let raw: Vec<u8> = vec![
+        0x01, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_ADD, version 1
+        // FOU_ATTR_PORT: 5556
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb4, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_DIRECT
+        0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET6
+        0x05, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: UDP (17)
+        0x05, 0x00, 0x03, 0x00, 0x11, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V6: 2001:db8::10
+        0x14, 0x00, 0x07, 0x00,
+        0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+    ];
+
+    assert_parse_and_emit(
+        &raw,
+        &FouMessage::from_parts(
+            FouCmd::Add,
+            vec![
+                FouAttribute::Port(5556),
+                FouAttribute::Encap(FouEncap::Direct),
                 FouAttribute::Family(FouAddressFamily::Ipv6),
-                FouAttribute::Port(1001),
+                FouAttribute::Ipproto(17),
+                FouAttribute::LocalV6(Ipv6Addr::new(
+                    0x2001, 0x0db8, 0, 0, 0, 0, 0, 0x10,
+                )),
+            ],
+        ),
+    );
+}
+
+// nlmon capture of the FOU_CMD_GET dump reply for the listener in
+// `test_parse_kernel_add_request_ipv6_direct`.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_parse_kernel_reply_ipv6() {
+    #[rustfmt::skip]
+    let raw: Vec<u8> = vec![
+        0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
+        // FOU_ATTR_AF: AF_INET6
+        0x05, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5556
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb4, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 0
+        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: UDP (17)
+        0x05, 0x00, 0x03, 0x00, 0x11, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_DIRECT
+        0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 0
+        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V6: 2001:db8::10
+        0x14, 0x00, 0x07, 0x00,
+        0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+        // FOU_ATTR_PEER_V6: ::
+        0x14, 0x00, 0x09, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    assert_parse_and_emit(
+        &raw,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv6),
+                FouAttribute::Port(5556),
                 FouAttribute::PeerPort(0),
                 FouAttribute::Ipproto(17),
                 FouAttribute::Encap(FouEncap::Direct),
                 FouAttribute::IfIndex(0),
-                FouAttribute::LocalV6(
-                    "2001:db8::1".parse::<Ipv6Addr>().unwrap(),
-                ),
+                FouAttribute::LocalV6(Ipv6Addr::new(
+                    0x2001, 0x0db8, 0, 0, 0, 0, 0, 0x10,
+                )),
                 FouAttribute::PeerV6(Ipv6Addr::UNSPECIFIED),
             ],
-        },
+        ),
     );
 }
 
-// IPv4 listener created by `ip fou add port 1000 gue local 10.9.9.1
-// peer 10.9.9.2 peer_port 2000 dev foudev0`.
-// Generic netlink `FOU_CMD_GET` reply with AF, PORT, PEER_PORT, IPPROTO,
-// TYPE, IFINDEX, LOCAL_V4 and PEER_V4.
+// nlmon capture of the FOU_CMD_GET dump reply for the listener in
+// `test_parse_kernel_add_request_ipv4_gue`.
+#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_reply_ipv4_gue() {
+    #[rustfmt::skip]
     let raw: Vec<u8> = vec![
         0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
-        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, // af inet
-        0x06, 0x00, 0x01, 0x00, 0x03, 0xe8, 0x00, 0x00, // port 1000
-        0x06, 0x00, 0x0a, 0x00, 0x07, 0xd0, 0x00, 0x00, // peer port 2000
-        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, // ipproto 0
-        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, // gue
-        0x08, 0x00, 0x0b, 0x00, 0x0b, 0x00, 0x00, 0x00, // ifindex 11
-        0x08, 0x00, 0x06, 0x00, 0x0a, 0x09, 0x09, 0x01, // local 10.9.9.1
-        0x08, 0x00, 0x08, 0x00, 0x0a, 0x09, 0x09, 0x02, // peer 10.9.9.2
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5555
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb3, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 6666
+        0x06, 0x00, 0x0a, 0x00, 0x1a, 0x0a, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: 0
+        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 3
+        0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 192.0.2.10
+        0x08, 0x00, 0x06, 0x00, 0xc0, 0x00, 0x02, 0x0a,
+        // FOU_ATTR_PEER_V4: 192.0.2.20
+        0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
     ];
 
     assert_parse_and_emit(
         &raw,
-        &FouMessage {
-            cmd: FouCmd::Get,
-            attributes: vec![
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
                 FouAttribute::Family(FouAddressFamily::Ipv4),
-                FouAttribute::Port(1000),
-                FouAttribute::PeerPort(2000),
+                FouAttribute::Port(5555),
+                FouAttribute::PeerPort(6666),
                 FouAttribute::Ipproto(0),
                 FouAttribute::Encap(FouEncap::Gue),
-                FouAttribute::IfIndex(11),
-                FouAttribute::LocalV4(Ipv4Addr::new(10, 9, 9, 1)),
-                FouAttribute::PeerV4(Ipv4Addr::new(10, 9, 9, 2)),
+                FouAttribute::IfIndex(3),
+                FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
+                FouAttribute::PeerV4(Ipv4Addr::new(192, 0, 2, 20)),
             ],
-        },
+        ),
     );
 }
 
-// IPv4 listener with `FOU_ATTR_REMCSUM_NOPARTIAL` set. iproute2 has no CLI
-// option for the flag, the listener was created with a raw generic netlink
-// message carrying the `FOU_ATTR_REMCSUM_NOPARTIAL` flag attribute.
-// Generic netlink `FOU_CMD_GET` reply with AF, PORT, PEER_PORT, IPPROTO,
-// TYPE, IFINDEX, REMCSUM_NOPARTIAL, LOCAL_V4 and PEER_V4.
+// nlmon capture of a raw FOU_CMD_ADD request carrying
+// FOU_ATTR_REMCSUM_NOPARTIAL, which iproute2 has no command-line option for.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_parse_kernel_add_request_remcsum_nopartial() {
+    #[rustfmt::skip]
+    let raw: Vec<u8> = vec![
+        0x01, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_ADD, version 1
+        // FOU_ATTR_PORT: 5557
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb5, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_REMCSUM_NOPARTIAL
+        0x04, 0x00, 0x05, 0x00,
+        // FOU_ATTR_LOCAL_V4: 192.0.2.10
+        0x08, 0x00, 0x06, 0x00, 0xc0, 0x00, 0x02, 0x0a,
+        // FOU_ATTR_PEER_V4: 192.0.2.20
+        0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
+        // FOU_ATTR_PEER_PORT: 6666
+        0x06, 0x00, 0x0a, 0x00, 0x1a, 0x0a, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 3
+        0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
+    ];
+
+    assert_parse_and_emit(
+        &raw,
+        &FouMessage::from_parts(
+            FouCmd::Add,
+            vec![
+                FouAttribute::Port(5557),
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Encap(FouEncap::Gue),
+                FouAttribute::RemcsumNopartial,
+                FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
+                FouAttribute::PeerV4(Ipv4Addr::new(192, 0, 2, 20)),
+                FouAttribute::PeerPort(6666),
+                FouAttribute::IfIndex(3),
+            ],
+        ),
+    );
+}
+
+// nlmon capture of the FOU_CMD_GET dump reply for the listener in
+// `test_parse_kernel_add_request_remcsum_nopartial`.
+#[cfg(not(target_endian = "big"))]
 #[test]
 fn test_parse_kernel_reply_remcsum_nopartial() {
+    #[rustfmt::skip]
     let raw: Vec<u8> = vec![
         0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
-        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, // af inet
-        0x06, 0x00, 0x01, 0x00, 0x03, 0xea, 0x00, 0x00, // port 1002
-        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, // peer port 0
-        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, // ipproto 0
-        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, // gue
-        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, // ifindex 0
-        0x04, 0x00, 0x05, 0x00, // remcsum nopartial
-        0x08, 0x00, 0x06, 0x00, 0x0a, 0x09, 0x09, 0x01, // local 10.9.9.1
-        0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, // peer 0.0.0.0
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5557
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb5, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 6666
+        0x06, 0x00, 0x0a, 0x00, 0x1a, 0x0a, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: 0
+        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 3
+        0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
+        // FOU_ATTR_REMCSUM_NOPARTIAL
+        0x04, 0x00, 0x05, 0x00,
+        // FOU_ATTR_LOCAL_V4: 192.0.2.10
+        0x08, 0x00, 0x06, 0x00, 0xc0, 0x00, 0x02, 0x0a,
+        // FOU_ATTR_PEER_V4: 192.0.2.20
+        0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
     ];
 
     assert_parse_and_emit(
         &raw,
-        &FouMessage {
-            cmd: FouCmd::Get,
-            attributes: vec![
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
                 FouAttribute::Family(FouAddressFamily::Ipv4),
-                FouAttribute::Port(1002),
-                FouAttribute::PeerPort(0),
+                FouAttribute::Port(5557),
+                FouAttribute::PeerPort(6666),
                 FouAttribute::Ipproto(0),
                 FouAttribute::Encap(FouEncap::Gue),
-                FouAttribute::IfIndex(0),
+                FouAttribute::IfIndex(3),
                 FouAttribute::RemcsumNopartial,
-                FouAttribute::LocalV4(Ipv4Addr::new(10, 9, 9, 1)),
-                FouAttribute::PeerV4(Ipv4Addr::UNSPECIFIED),
+                FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
+                FouAttribute::PeerV4(Ipv4Addr::new(192, 0, 2, 20)),
             ],
-        },
+        ),
     );
 }
 
-// nlmon capture of the request sent by `sudo ip fou show`: a generic
-// netlink `FOU_CMD_GET` request with the `NLM_F_DUMP` flag and no
-// attributes.
+// Complete nlmon capture from Linux 7.3.9 of a raw FOU_CMD_ADD request
+// carrying FOU_ATTR_REMCSUM_NOPARTIAL. The packet includes the netlink header
+// and the dynamically assigned family ID.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_add_request_round_trip() {
+    #[rustfmt::skip]
+    let raw: Vec<u8> = vec![
+        // nlmsghdr: length 80, family ID 0x37, NLM_F_REQUEST | NLM_F_ACK,
+        // sequence 101, port ID 141302
+        0x50, 0x00, 0x00, 0x00, 0x37, 0x00, 0x05, 0x00,
+        0x65, 0x00, 0x00, 0x00, 0xf6, 0x27, 0x02, 0x00,
+        // genlmsghdr: FOU_CMD_ADD, version 1
+        0x01, 0x01, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5557
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb5, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_REMCSUM_NOPARTIAL
+        0x04, 0x00, 0x05, 0x00,
+        // FOU_ATTR_LOCAL_V4: 192.0.2.10
+        0x08, 0x00, 0x06, 0x00, 0xc0, 0x00, 0x02, 0x0a,
+        // FOU_ATTR_PEER_V4: 192.0.2.20
+        0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
+        // FOU_ATTR_PEER_PORT: 6666
+        0x06, 0x00, 0x0a, 0x00, 0x1a, 0x0a, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 3
+        0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
+    ];
+
+    assert_netlink_round_trip(
+        &raw,
+        &FouMessage::from_parts(
+            FouCmd::Add,
+            vec![
+                FouAttribute::Port(5557),
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Encap(FouEncap::Gue),
+                FouAttribute::RemcsumNopartial,
+                FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
+                FouAttribute::PeerV4(Ipv4Addr::new(192, 0, 2, 20)),
+                FouAttribute::PeerPort(6666),
+                FouAttribute::IfIndex(3),
+            ],
+        ),
+    );
+}
+
+// Complete nlmon capture from Linux 7.3.9 of the FOU_CMD_GET reply for the
+// listener in `test_netlink_kernel_add_request_round_trip`.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_reply_round_trip() {
+    #[rustfmt::skip]
+    let raw: Vec<u8> = vec![
+        // nlmsghdr: length 88, family ID 0x37, NLM_F_MULTI, sequence 0,
+        // port ID 141303
+        0x58, 0x00, 0x00, 0x00, 0x37, 0x00, 0x02, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xf7, 0x27, 0x02, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5557
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb5, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 6666
+        0x06, 0x00, 0x0a, 0x00, 0x1a, 0x0a, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: 0
+        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 3
+        0x08, 0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x00,
+        // FOU_ATTR_REMCSUM_NOPARTIAL
+        0x04, 0x00, 0x05, 0x00,
+        // FOU_ATTR_LOCAL_V4: 192.0.2.10
+        0x08, 0x00, 0x06, 0x00, 0xc0, 0x00, 0x02, 0x0a,
+        // FOU_ATTR_PEER_V4: 192.0.2.20
+        0x08, 0x00, 0x08, 0x00, 0xc0, 0x00, 0x02, 0x14,
+    ];
+
+    assert_netlink_round_trip(
+        &raw,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5557),
+                FouAttribute::PeerPort(6666),
+                FouAttribute::Ipproto(0),
+                FouAttribute::Encap(FouEncap::Gue),
+                FouAttribute::IfIndex(3),
+                FouAttribute::RemcsumNopartial,
+                FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
+                FouAttribute::PeerV4(Ipv4Addr::new(192, 0, 2, 20)),
+            ],
+        ),
+    );
+}
+
+// nlmon capture of the request sent by `ip fou show`.
 #[test]
 fn test_parse_kernel_dump_request() {
+    #[rustfmt::skip]
     let raw: Vec<u8> = vec![
         0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
     ];
 
+    assert_parse_and_emit(&raw, &FouMessage::new(FouCmd::Get));
+}
+
+#[test]
+fn test_default_message() {
+    assert_eq!(FouMessage::default(), FouMessage::new(FouCmd::Unspec));
+}
+
+#[test]
+fn test_message_constructors() {
+    let attributes = vec![FouAttribute::Port(5555)];
+    assert_eq!(
+        FouMessage::new(FouCmd::Add).with_attributes(attributes.clone()),
+        FouMessage::from_parts(FouCmd::Add, attributes)
+    );
+}
+
+#[test]
+fn test_enum_conversions() {
+    assert_eq!(FouCmd::from(0), FouCmd::Unspec);
+    assert_eq!(u8::from(FouCmd::Unspec), 0);
+    assert_eq!(FouCmd::from(1), FouCmd::Add);
+    assert_eq!(u8::from(FouCmd::Add), 1);
+    assert_eq!(FouCmd::from(2), FouCmd::Del);
+    assert_eq!(u8::from(FouCmd::Del), 2);
+    assert_eq!(FouCmd::from(3), FouCmd::Get);
+    assert_eq!(u8::from(FouCmd::Get), 3);
+    assert_eq!(FouCmd::from(4), FouCmd::Other(4));
+    assert_eq!(u8::from(FouCmd::Other(4)), 4);
+
+    assert_eq!(FouEncap::from(0), FouEncap::Unspec);
+    assert_eq!(u8::from(FouEncap::Unspec), 0);
+    assert_eq!(FouEncap::from(1), FouEncap::Direct);
+    assert_eq!(u8::from(FouEncap::Direct), 1);
+    assert_eq!(FouEncap::from(2), FouEncap::Gue);
+    assert_eq!(u8::from(FouEncap::Gue), 2);
+    assert_eq!(FouEncap::from(3), FouEncap::Other(3));
+    assert_eq!(u8::from(FouEncap::Other(3)), 3);
+
+    assert_eq!(FouAddressFamily::from(2), FouAddressFamily::Ipv4);
+    assert_eq!(u8::from(FouAddressFamily::Ipv4), 2);
+    assert_eq!(FouAddressFamily::from(10), FouAddressFamily::Ipv6);
+    assert_eq!(u8::from(FouAddressFamily::Ipv6), 10);
+    assert_eq!(FouAddressFamily::from(0), FouAddressFamily::Other(0));
+    assert_eq!(FouAddressFamily::from(99), FouAddressFamily::Other(99));
+    assert_eq!(u8::from(FouAddressFamily::Other(99)), 99);
+}
+
+#[test]
+fn test_unspec_command_round_trip() {
+    assert_parse_and_emit(&[0x00, 0x01, 0x00, 0x00], &FouMessage::default());
+}
+
+#[test]
+fn test_unknown_command_round_trip() {
+    assert_parse_and_emit(&[42, 1, 0, 0], &FouMessage::new(FouCmd::Other(42)));
+}
+
+#[test]
+#[cfg(not(target_endian = "big"))]
+fn test_unknown_attribute_round_trip() {
+    let raw: Vec<u8> = vec![
+        0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
+        0x07, 0x00, 0x63, 0x00, 0x01, 0x02, 0x03, 0x00,
+    ];
     assert_parse_and_emit(
         &raw,
-        &FouMessage {
-            cmd: FouCmd::Get,
-            attributes: vec![],
-        },
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![FouAttribute::Other(DefaultNla::new(99, vec![1, 2, 3]))],
+        ),
     );
+}
+
+#[test]
+fn test_attribute_type_flags() {
+    let raw = emit_nla(1 | NLA_F_NET_BYTEORDER, &5555u16.to_be_bytes());
+    let parsed = FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).unwrap();
+    assert_eq!(parsed, FouAttribute::Port(5555));
+
+    let kind = NLA_F_NESTED | NLA_F_NET_BYTEORDER | 100;
+    let attribute = FouAttribute::Other(DefaultNla::new(kind, vec![1, 2, 3]));
+    assert_eq!(attribute.kind(), kind);
+    let mut emitted = Vec::new();
+    attribute.emit(&mut emitted).unwrap();
+    assert_eq!(NlaBuffer::new(&emitted).unwrap().kind(), kind);
+}
+
+#[test]
+fn test_remcsum_nopartial_rejects_nonempty_payloads() {
+    for payload in [&[0][..], &[0, 0][..]] {
+        let raw = emit_nla(5, payload);
+        let error =
+            FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).unwrap_err();
+        assert_eq!(error.kind(), DecodeErrorKind::InvalidLength);
+    }
+}
+
+#[test]
+fn test_known_attribute_payload_lengths() {
+    for (kind, payload) in [
+        (1, &[0][..]),
+        (1, &[0, 0, 0][..]),
+        (2, &[][..]),
+        (2, &[0, 0][..]),
+        (3, &[][..]),
+        (3, &[0, 0][..]),
+        (4, &[][..]),
+        (4, &[0, 0][..]),
+        (6, &[0, 0, 0][..]),
+        (6, &[0, 0, 0, 0, 0][..]),
+        (7, &[0; 15][..]),
+        (7, &[0; 17][..]),
+        (8, &[0, 0, 0][..]),
+        (8, &[0, 0, 0, 0, 0][..]),
+        (9, &[0; 15][..]),
+        (9, &[0; 17][..]),
+        (10, &[0][..]),
+        (10, &[0, 0, 0][..]),
+        (11, &[0, 0, 0][..]),
+        (11, &[0, 0, 0, 0, 0][..]),
+    ] {
+        let raw = emit_nla(kind, payload);
+        assert!(
+            FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).is_err(),
+            "accepted NLA kind {kind} with {} payload bytes",
+            payload.len()
+        );
+    }
+}
+
+#[test]
+fn test_ifindex_uses_native_endian() {
+    for value in [0, 42, -1, i32::MIN, i32::MAX] {
+        let raw = emit_nla(11, &value.to_ne_bytes());
+        let parsed =
+            FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).unwrap();
+        assert_eq!(parsed, FouAttribute::IfIndex(value));
+
+        let mut emitted = Vec::new();
+        parsed.emit(&mut emitted).unwrap();
+        assert_eq!(emitted, raw);
+    }
 }
 
 #[test]
