@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    hash::{Hash, Hasher},
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use netlink_packet_core::{
     DecodeError, DecodeErrorKind, DefaultNla, EmitWriter, EncodeError,
@@ -30,6 +33,9 @@ const FOU_ENCAP_UNSPEC: u8 = 0;
 const FOU_ENCAP_DIRECT: u8 = 1;
 /// Generic UDP encapsulation.
 const FOU_ENCAP_GUE: u8 = 2;
+
+/// No IP protocol configured for a FOU listener.
+const FOU_IPPROTO_NONE: u8 = 0;
 
 /// Encapsulation type of a FOU listener, see the `FOU_ENCAP_*` constants of
 /// the kernel.
@@ -110,6 +116,80 @@ impl From<FouAddressFamily> for u8 {
     }
 }
 
+/// IP protocol configured for a FOU listener, see `FOU_ATTR_IPPROTO`.
+///
+/// The kernel emits wire value zero for a GUE listener even though IPv6 uses
+/// protocol number zero for Hop-by-Hop options. [`FouIpProtocol`] therefore
+/// gives zero a FOU-specific no-protocol meaning instead of reporting it as
+/// [`IpProtocol::Hopopts`]. Non-zero wire values use [`IpProtocol`], including
+/// values unknown to the crate.
+///
+/// Representations with the same wire value are equal. For example,
+/// `FouIpProtocol::Protocol(IpProtocol::Hopopts)` equals
+/// [`FouIpProtocol::NoProtocol`].
+#[derive(Clone, Copy, Debug, Default, Eq)]
+#[non_exhaustive]
+pub enum FouIpProtocol {
+    /// No IP protocol is configured, `FOU_ATTR_IPPROTO = 0`.
+    #[default]
+    NoProtocol,
+    /// A non-zero IP protocol number.
+    Protocol(IpProtocol),
+}
+
+impl FouIpProtocol {
+    fn wire_value(self) -> i32 {
+        match self {
+            Self::NoProtocol => i32::from(FOU_IPPROTO_NONE),
+            Self::Protocol(protocol) => i32::from(protocol),
+        }
+    }
+}
+
+impl PartialEq for FouIpProtocol {
+    fn eq(&self, other: &Self) -> bool {
+        self.wire_value() == other.wire_value()
+    }
+}
+
+impl Hash for FouIpProtocol {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.wire_value().hash(state);
+    }
+}
+
+impl From<u8> for FouIpProtocol {
+    fn from(value: u8) -> Self {
+        if value == FOU_IPPROTO_NONE {
+            Self::NoProtocol
+        } else {
+            Self::Protocol(IpProtocol::from(value))
+        }
+    }
+}
+
+impl From<IpProtocol> for FouIpProtocol {
+    fn from(protocol: IpProtocol) -> Self {
+        if i32::from(protocol) == i32::from(FOU_IPPROTO_NONE) {
+            Self::NoProtocol
+        } else {
+            Self::Protocol(protocol)
+        }
+    }
+}
+
+/// Convert to the one-byte wire value without truncating.
+impl TryFrom<FouIpProtocol> for u8 {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(protocol: FouIpProtocol) -> Result<Self, Self::Error> {
+        match protocol {
+            FouIpProtocol::NoProtocol => Ok(FOU_IPPROTO_NONE),
+            FouIpProtocol::Protocol(protocol) => u8::try_from(protocol),
+        }
+    }
+}
+
 /// An attribute of a FOU generic netlink message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -122,10 +202,9 @@ pub enum FouAttribute {
     Family(FouAddressFamily),
     /// The L4 protocol number to receive, `FOU_ATTR_IPPROTO`.
     ///
-    /// The kernel emits zero for a GUE listener, which maps to
-    /// [`IpProtocol::Hopopts`] because the wire field is an `IPPROTO_*`
-    /// number.
-    IpProtocol(IpProtocol),
+    /// The kernel emits [`FouIpProtocol::NoProtocol`] for a GUE listener even
+    /// though IPv6 uses protocol number zero for Hop-by-Hop options.
+    IpProtocol(FouIpProtocol),
     /// The encapsulation type.
     EncapType(FouEncapType),
     /// Process remote checksum offload without `CHECKSUM_PARTIAL`.
@@ -180,8 +259,8 @@ impl Nla for FouAttribute {
                     EncodeError::new(
                         EncodeErrorKind::InvalidValue,
                         format!(
-                            "IP protocol {ipproto:?} cannot be encoded in one \
-                             byte"
+                            "FOU IP protocol {ipproto:?} cannot be encoded in \
+                             one byte"
                         ),
                     )
                 })?;
@@ -214,7 +293,7 @@ impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
                     .context("invalid FOU_ATTR_AF value")?
                     .into(),
             ),
-            FOU_ATTR_IPPROTO => Self::IpProtocol(IpProtocol::from(
+            FOU_ATTR_IPPROTO => Self::IpProtocol(FouIpProtocol::from(
                 parse_u8(payload).context("invalid FOU_ATTR_IPPROTO value")?,
             )),
             FOU_ATTR_TYPE => Self::EncapType(

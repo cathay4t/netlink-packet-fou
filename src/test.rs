@@ -15,7 +15,10 @@ use netlink_packet_generic::GenlMessage;
 use netlink_packet_generic::{GenlFamily, GenlHeader};
 use pretty_assertions::assert_eq;
 
-use crate::{FouAddressFamily, FouAttribute, FouCmd, FouEncapType, FouMessage};
+use crate::{
+    FouAddressFamily, FouAttribute, FouCmd, FouEncapType, FouIpProtocol,
+    FouMessage,
+};
 
 /// Family ID assigned to `fou` on the `dev` host during the captures below.
 #[cfg(not(target_endian = "big"))]
@@ -137,7 +140,9 @@ fn test_parse_kernel_add_request_ipv6_direct() {
                 FouAttribute::Port(5556),
                 FouAttribute::EncapType(FouEncapType::Direct),
                 FouAttribute::Family(FouAddressFamily::Ipv6),
-                FouAttribute::IpProtocol(IpProtocol::Udp),
+                FouAttribute::IpProtocol(FouIpProtocol::Protocol(
+                    IpProtocol::Udp,
+                )),
                 FouAttribute::LocalV6(Ipv6Addr::new(
                     0x2001, 0x0db8, 0, 0, 0, 0, 0, 0x10,
                 )),
@@ -184,7 +189,9 @@ fn test_parse_kernel_reply_ipv6() {
                 FouAttribute::Family(FouAddressFamily::Ipv6),
                 FouAttribute::Port(5556),
                 FouAttribute::PeerPort(0),
-                FouAttribute::IpProtocol(IpProtocol::Udp),
+                FouAttribute::IpProtocol(FouIpProtocol::Protocol(
+                    IpProtocol::Udp,
+                )),
                 FouAttribute::EncapType(FouEncapType::Direct),
                 FouAttribute::IfIndex(0),
                 FouAttribute::LocalV6(Ipv6Addr::new(
@@ -230,7 +237,7 @@ fn test_parse_kernel_reply_ipv4_gue() {
                 FouAttribute::Family(FouAddressFamily::Ipv4),
                 FouAttribute::Port(5555),
                 FouAttribute::PeerPort(6666),
-                FouAttribute::IpProtocol(IpProtocol::Hopopts),
+                FouAttribute::IpProtocol(FouIpProtocol::NoProtocol),
                 FouAttribute::EncapType(FouEncapType::Gue),
                 FouAttribute::IfIndex(3),
                 FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
@@ -320,7 +327,7 @@ fn test_parse_kernel_reply_remcsum_nopartial() {
                 FouAttribute::Family(FouAddressFamily::Ipv4),
                 FouAttribute::Port(5557),
                 FouAttribute::PeerPort(6666),
-                FouAttribute::IpProtocol(IpProtocol::Hopopts),
+                FouAttribute::IpProtocol(FouIpProtocol::NoProtocol),
                 FouAttribute::EncapType(FouEncapType::Gue),
                 FouAttribute::IfIndex(3),
                 FouAttribute::RemCsumNoPartial,
@@ -422,7 +429,7 @@ fn test_netlink_kernel_reply_round_trip() {
                 FouAttribute::Family(FouAddressFamily::Ipv4),
                 FouAttribute::Port(5557),
                 FouAttribute::PeerPort(6666),
-                FouAttribute::IpProtocol(IpProtocol::Hopopts),
+                FouAttribute::IpProtocol(FouIpProtocol::NoProtocol),
                 FouAttribute::EncapType(FouEncapType::Gue),
                 FouAttribute::IfIndex(3),
                 FouAttribute::RemCsumNoPartial,
@@ -531,6 +538,17 @@ fn test_enum_conversions() {
     assert_eq!(u8::from(FouAddressFamily::Ipv6), 10);
     assert_eq!(FouAddressFamily::from(99), FouAddressFamily::Other(99));
     assert_eq!(u8::from(FouAddressFamily::Other(99)), 99);
+
+    assert_eq!(FouIpProtocol::from(0), FouIpProtocol::NoProtocol);
+    assert_eq!(u8::try_from(FouIpProtocol::NoProtocol), Ok(0));
+    assert_eq!(
+        FouIpProtocol::from(17),
+        FouIpProtocol::Protocol(IpProtocol::Udp)
+    );
+    assert_eq!(
+        u8::try_from(FouIpProtocol::Protocol(IpProtocol::Udp)),
+        Ok(17)
+    );
 }
 
 #[test]
@@ -539,7 +557,25 @@ fn test_enum_conversions_preserve_every_u8() {
         assert_eq!(u8::from(FouCmd::from(value)), value);
         assert_eq!(u8::from(FouEncapType::from(value)), value);
         assert_eq!(u8::from(FouAddressFamily::from(value)), value);
+        assert_eq!(u8::try_from(FouIpProtocol::from(value)), Ok(value));
     }
+}
+
+#[test]
+fn test_no_protocol_has_one_meaning() {
+    assert_eq!(FouIpProtocol::from(0), FouIpProtocol::NoProtocol);
+    assert_eq!(
+        FouIpProtocol::from(IpProtocol::Hopopts),
+        FouIpProtocol::NoProtocol
+    );
+    assert_eq!(
+        FouIpProtocol::Protocol(IpProtocol::Hopopts),
+        FouIpProtocol::NoProtocol
+    );
+    assert_eq!(
+        FouIpProtocol::from(IpProtocol::Other(0)),
+        FouIpProtocol::NoProtocol
+    );
 }
 
 #[test]
@@ -551,7 +587,12 @@ fn test_unspec_command_round_trip() {
 fn test_unknown_ip_protocol_round_trip() {
     let raw = emit_nla(3, &[253]);
     let parsed = FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).unwrap();
-    assert_eq!(parsed, FouAttribute::IpProtocol(IpProtocol::Other(253)));
+    assert_eq!(
+        parsed,
+        FouAttribute::IpProtocol(FouIpProtocol::Protocol(IpProtocol::Other(
+            253
+        )))
+    );
 
     let mut emitted = Vec::new();
     parsed.emit(&mut emitted).unwrap();
@@ -561,9 +602,9 @@ fn test_unknown_ip_protocol_round_trip() {
 #[test]
 fn test_ip_protocol_rejects_unrepresentable_value() {
     for protocol in [
-        IpProtocol::Mptcp,
-        IpProtocol::Other(-1),
-        IpProtocol::Other(256),
+        FouIpProtocol::Protocol(IpProtocol::Mptcp),
+        FouIpProtocol::Protocol(IpProtocol::Other(-1)),
+        FouIpProtocol::Protocol(IpProtocol::Other(256)),
     ] {
         let mut emitted = Vec::new();
         let error = FouAttribute::IpProtocol(protocol)

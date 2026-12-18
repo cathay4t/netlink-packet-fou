@@ -11,14 +11,14 @@
 //! ```no_run
 //! use netlink_packet_fou::{
 //!     FouAddressFamily, FouAttribute, FouCmd, FouEncapType, FouMessage,
-//!     IpProtocol,
+//!     FouIpProtocol, IpProtocol,
 //! };
 //!
 //! let message = FouMessage::new(FouCmd::Add).with_attributes(vec![
 //!     FouAttribute::Port(5555),
 //!     FouAttribute::Family(FouAddressFamily::Ipv4),
 //!     FouAttribute::EncapType(FouEncapType::Direct),
-//!     FouAttribute::IpProtocol(IpProtocol::Udp),
+//!     FouAttribute::IpProtocol(FouIpProtocol::from(IpProtocol::Udp)),
 //! ]);
 //! ```
 
@@ -27,6 +27,8 @@ mod message;
 #[cfg(test)]
 mod test;
 
-pub use attribute::{FouAddressFamily, FouAttribute, FouEncapType};
+pub use attribute::{
+    FouAddressFamily, FouAttribute, FouEncapType, FouIpProtocol,
+};
 pub use message::{FouCmd, FouMessage};
 pub use netlink_packet_core::IpProtocol;
