@@ -3,9 +3,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use netlink_packet_core::{
-    DecodeError, DefaultNla, EmitWriter, EncodeError, ErrorContext, Nla,
-    NlaBuffer, Parseable, append_bytes, append_i32, append_u16_be, parse_i32,
-    parse_u8, parse_u16_be,
+    DecodeError, DecodeErrorKind, DefaultNla, EmitWriter, EncodeError,
+    ErrorContext, Nla, NlaBuffer, Parseable, append_bytes, append_i32,
+    append_u16_be, parse_i32, parse_u8, parse_u16_be,
 };
 
 const AF_INET: u8 = 2;
@@ -23,25 +23,34 @@ const FOU_ATTR_PEER_V6: u16 = 9;
 const FOU_ATTR_PEER_PORT: u16 = 10;
 const FOU_ATTR_IFINDEX: u16 = 11;
 
+/// Unspecified encapsulation type.
+const FOU_ENCAP_UNSPEC: u8 = 0;
 /// Foo over UDP.
 const FOU_ENCAP_DIRECT: u8 = 1;
 /// Generic UDP encapsulation.
 const FOU_ENCAP_GUE: u8 = 2;
 
-/// Encapsulation type of a FOU listener, see `FOU_ENCAP_*` of the kernel.
+/// Encapsulation type of a FOU listener, see the `FOU_ENCAP_*` constants of
+/// the kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FouEncap {
+    /// Unspecified encapsulation type, `FOU_ENCAP_UNSPEC`.
+    ///
+    /// The kernel does not accept this value when adding a listener.
+    Unspec,
     /// Foo over UDP.
     Direct,
     /// Generic UDP encapsulation.
     Gue,
+    /// An encapsulation type not known by this crate.
     Other(u8),
 }
 
 impl From<u8> for FouEncap {
     fn from(value: u8) -> Self {
         match value {
+            FOU_ENCAP_UNSPEC => Self::Unspec,
             FOU_ENCAP_DIRECT => Self::Direct,
             FOU_ENCAP_GUE => Self::Gue,
             value => Self::Other(value),
@@ -52,6 +61,7 @@ impl From<u8> for FouEncap {
 impl From<FouEncap> for u8 {
     fn from(value: FouEncap) -> Self {
         match value {
+            FouEncap::Unspec => FOU_ENCAP_UNSPEC,
             FouEncap::Direct => FOU_ENCAP_DIRECT,
             FouEncap::Gue => FOU_ENCAP_GUE,
             FouEncap::Other(value) => value,
@@ -63,8 +73,11 @@ impl From<FouEncap> for u8 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FouAddressFamily {
+    /// IPv4 (`AF_INET`).
     Ipv4,
+    /// IPv6 (`AF_INET6`).
     Ipv6,
+    /// An address family not supported by FOU.
     Other(u8),
 }
 
@@ -88,24 +101,40 @@ impl From<FouAddressFamily> for u8 {
     }
 }
 
+/// An attribute of a FOU generic netlink message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FouAttribute {
-    /// The local UDP port, a network byte order `u16`.
+    /// The local UDP port.
+    ///
+    /// The host-order value is serialized in network byte order.
     Port(u16),
+    /// The address family of the listener and its local and peer addresses.
     Family(FouAddressFamily),
-    /// The L4 protocol to receive, `FOU_ATTR_IPPROTO`.
+    /// The L4 protocol number to receive, `FOU_ATTR_IPPROTO`.
     Ipproto(u8),
+    /// The encapsulation type.
     Encap(FouEncap),
-    /// Receive checksum not partial, a flag attribute.
+    /// Process remote checksum offload without `CHECKSUM_PARTIAL`.
+    ///
+    /// This is an empty-payload flag attribute. Its presence enables the
+    /// kernel option.
     RemcsumNopartial,
+    /// The local IPv4 address.
     LocalV4(Ipv4Addr),
+    /// The local IPv6 address.
     LocalV6(Ipv6Addr),
+    /// The peer IPv4 address.
     PeerV4(Ipv4Addr),
+    /// The peer IPv6 address.
     PeerV6(Ipv6Addr),
-    /// The peer UDP port, a network byte order `u16`.
+    /// The peer UDP port.
+    ///
+    /// The host-order value is serialized in network byte order.
     PeerPort(u16),
+    /// The signed interface index, serialized in host byte order.
     IfIndex(i32),
+    /// An attribute not known by this crate.
     Other(DefaultNla),
 }
 
@@ -169,7 +198,10 @@ impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
                     .context("invalid FOU_ATTR_TYPE value")?
                     .into(),
             ),
-            FOU_ATTR_REMCSUM_NOPARTIAL => Self::RemcsumNopartial,
+            FOU_ATTR_REMCSUM_NOPARTIAL => {
+                parse_flag(payload, "FOU_ATTR_REMCSUM_NOPARTIAL")?;
+                Self::RemcsumNopartial
+            }
             FOU_ATTR_LOCAL_V4 => Self::LocalV4(
                 parse_ipv4(payload)
                     .context("invalid FOU_ATTR_LOCAL_V4 value")?,
@@ -199,6 +231,19 @@ impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
             ),
         })
     }
+}
+
+fn parse_flag(payload: &[u8], name: &str) -> Result<(), DecodeError> {
+    if payload.is_empty() {
+        return Ok(());
+    }
+    Err(DecodeError::new(
+        DecodeErrorKind::InvalidLength,
+        format!(
+            "invalid {name} value: expected an empty payload, got {} bytes",
+            payload.len()
+        ),
+    ))
 }
 
 fn parse_ipv4(payload: &[u8]) -> Result<Ipv4Addr, DecodeError> {

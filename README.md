@@ -8,15 +8,16 @@ netlink family (`include/uapi/linux/fou.h` in the Linux kernel). To talk to
 the kernel, use the `nl-fou` crate.
 
 ```rust,no_run
-use netlink_packet_fou::{FouAttribute, FouCmd, FouMessage};
-
-let message = FouMessage {
-    cmd: FouCmd::Add,
-    attributes: vec![
-        FouAttribute::Port(5555),
-        FouAttribute::Ipproto(17),
-    ],
+use netlink_packet_fou::{
+    FouAddressFamily, FouAttribute, FouCmd, FouEncap, FouMessage,
 };
+
+let message = FouMessage::new(FouCmd::Add).with_attributes(vec![
+    FouAttribute::Port(5555),
+    FouAttribute::Family(FouAddressFamily::Ipv4),
+    FouAttribute::Encap(FouEncap::Direct),
+    FouAttribute::Ipproto(17),
+]);
 ```
 
 License: MIT
