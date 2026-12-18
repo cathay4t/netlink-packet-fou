@@ -338,6 +338,154 @@ fn test_parse_kernel_reply_remcsum_nopartial() {
     );
 }
 
+// Complete nlmon capture from Linux 7.3.9 of an explicit non-dump
+// FOU_CMD_GET request for the direct listener on port 5598 and its reply.
+// iproute2 has no command which emits this request, so the request was sent
+// directly through a generic netlink socket.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_explicit_get_direct_round_trip() {
+    #[rustfmt::skip]
+    let request: Vec<u8> = vec![
+        // nlmsghdr: length 36, family ID 0x37, NLM_F_REQUEST,
+        // sequence 501, port ID 0
+        0x24, 0x00, 0x00, 0x00, 0x37, 0x00, 0x01, 0x00,
+        0xf5, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5598
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xde, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip(
+        &request,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5598),
+            ],
+        ),
+    );
+
+    #[rustfmt::skip]
+    let reply: Vec<u8> = vec![
+        // nlmsghdr: length 84, family ID 0x37, sequence 501,
+        // port ID 177357
+        0x54, 0x00, 0x00, 0x00, 0x37, 0x00, 0x00, 0x00,
+        0xf5, 0x01, 0x00, 0x00, 0xcd, 0xb4, 0x02, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5598
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xde, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 0
+        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: UDP (17)
+        0x05, 0x00, 0x03, 0x00, 0x11, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_DIRECT
+        0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 0
+        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 0.0.0.0
+        0x08, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PEER_V4: 0.0.0.0
+        0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip(
+        &reply,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5598),
+                FouAttribute::PeerPort(0),
+                FouAttribute::IpProtocol(FouIpProtocol::Protocol(
+                    IpProtocol::Udp,
+                )),
+                FouAttribute::EncapType(FouEncapType::Direct),
+                FouAttribute::IfIndex(0),
+                FouAttribute::LocalV4(Ipv4Addr::UNSPECIFIED),
+                FouAttribute::PeerV4(Ipv4Addr::UNSPECIFIED),
+            ],
+        ),
+    );
+}
+
+// Complete nlmon capture from Linux 7.3.9 of an explicit non-dump
+// FOU_CMD_GET request for the GUE listener on port 5599 and its reply.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_explicit_get_gue_round_trip() {
+    #[rustfmt::skip]
+    let request: Vec<u8> = vec![
+        // nlmsghdr: length 36, family ID 0x37, NLM_F_REQUEST,
+        // sequence 502, port ID 0
+        0x24, 0x00, 0x00, 0x00, 0x37, 0x00, 0x01, 0x00,
+        0xf6, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5599
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xdf, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip(
+        &request,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5599),
+            ],
+        ),
+    );
+
+    #[rustfmt::skip]
+    let reply: Vec<u8> = vec![
+        // nlmsghdr: length 84, family ID 0x37, sequence 502,
+        // port ID 177357
+        0x54, 0x00, 0x00, 0x00, 0x37, 0x00, 0x00, 0x00,
+        0xf6, 0x01, 0x00, 0x00, 0xcd, 0xb4, 0x02, 0x00,
+        // genlmsghdr: FOU_CMD_GET, version 1
+        0x03, 0x01, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5599
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xdf, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 0
+        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: 0
+        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 0
+        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 0.0.0.0
+        0x08, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PEER_V4: 0.0.0.0
+        0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert_netlink_round_trip(
+        &reply,
+        &FouMessage::from_parts(
+            FouCmd::Get,
+            vec![
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::Port(5599),
+                FouAttribute::PeerPort(0),
+                FouAttribute::IpProtocol(FouIpProtocol::NoProtocol),
+                FouAttribute::EncapType(FouEncapType::Gue),
+                FouAttribute::IfIndex(0),
+                FouAttribute::LocalV4(Ipv4Addr::UNSPECIFIED),
+                FouAttribute::PeerV4(Ipv4Addr::UNSPECIFIED),
+            ],
+        ),
+    );
+}
+
 // Complete nlmon capture from Linux 7.3.9 of a raw FOU_CMD_ADD request
 // carrying FOU_ATTR_REMCSUM_NOPARTIAL. The packet includes the netlink header
 // and the dynamically assigned family ID.

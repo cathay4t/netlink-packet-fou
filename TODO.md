@@ -20,9 +20,6 @@
 
 ## Validation and capture coverage
 
-- Add an nlmon capture for an explicit non-dump `FOU_CMD_GET` request and its
-  reply. Current full-packet coverage uses the dump request emitted by
-  `ip fou show`.
 - Run the hard-coded capture fixtures on a big-endian target. They are gated on
   little-endian builds, while the dynamic `ifindex` test remains portable.
 - Decide whether known attributes carrying `NLA_F_NET_BYTEORDER` should retain
