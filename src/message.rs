@@ -64,6 +64,11 @@ impl From<u8> for FouCmd {
 /// A FOU generic netlink command and its attributes.
 ///
 /// `FouMessage::default()` contains [`FouCmd::Unspec`] and no attributes.
+///
+/// Emission does not validate command-specific kernel policy. The same
+/// attribute enum represents requests and replies, and kernel replies
+/// legitimately contain values that request validation would reject, such as
+/// [`FouIpProtocol::NoProtocol`](crate::FouIpProtocol::NoProtocol) for GUE.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FouMessage {

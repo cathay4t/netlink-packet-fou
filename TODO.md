@@ -2,10 +2,6 @@
 
 ## Public API
 
-- Decide whether message emission should validate per-command kernel policy.
-  The same attribute enum is used for requests and replies, and kernel replies
-  legitimately contain values such as `FouIpProtocol::NoProtocol` that request
-  validation would reject.
 - Decide whether parsing should require generic netlink family version 1.
   The outer `GenlMessage` preserves the received version, so rejecting other
   versions would trade strict validation for forward compatibility.

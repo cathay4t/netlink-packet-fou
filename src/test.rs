@@ -486,6 +486,56 @@ fn test_netlink_kernel_explicit_get_gue_round_trip() {
     );
 }
 
+// Payload of the FOU_CMD_GET GUE reply captured above. A request carrying an
+// empty IP protocol would fail the kernel policy, but emission must preserve
+// reply values without context-specific validation.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_emission_does_not_enforce_request_policy() {
+    #[rustfmt::skip]
+    let captured_payload: Vec<u8> = vec![
+        0x03, 0x01, 0x00, 0x00, // genlmsghdr: FOU_CMD_GET, version 1
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5599
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xdf, 0x00, 0x00,
+        // FOU_ATTR_PEER_PORT: 0
+        0x06, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IPPROTO: 0
+        0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_GUE
+        0x05, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_IFINDEX: 0
+        0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 0.0.0.0
+        0x08, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // FOU_ATTR_PEER_V4: 0.0.0.0
+        0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let message = FouMessage::from_parts(
+        FouCmd::Get,
+        vec![
+            FouAttribute::Family(FouAddressFamily::Ipv4),
+            FouAttribute::Port(5599),
+            FouAttribute::PeerPort(0),
+            FouAttribute::IpProtocol(FouIpProtocol::NoProtocol),
+            FouAttribute::EncapType(FouEncapType::Gue),
+            FouAttribute::IfIndex(0),
+            FouAttribute::LocalV4(Ipv4Addr::UNSPECIFIED),
+            FouAttribute::PeerV4(Ipv4Addr::UNSPECIFIED),
+        ],
+    );
+
+    let mut emitted = Vec::new();
+    let header = GenlHeader {
+        cmd: u8::from(FouCmd::Get),
+        version: FouMessage::outbound_version(),
+    };
+    header.emit(&mut emitted).unwrap();
+    message.emit(&mut emitted).unwrap();
+    assert_eq!(emitted, captured_payload);
+}
+
 // Complete nlmon capture from Linux 7.3.9 of a raw FOU_CMD_ADD request
 // carrying FOU_ATTR_REMCSUM_NOPARTIAL. The packet includes the netlink header
 // and the dynamically assigned family ID.
