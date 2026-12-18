@@ -433,6 +433,47 @@ fn test_netlink_kernel_reply_round_trip() {
     );
 }
 
+// Complete nlmon capture from Linux 7.3.9 of the request sent by:
+//
+//   ip fou del port 5558 local 127.0.0.1
+//
+// The listener was created by `ip fou add port 5558 ipproto 17 local
+// 127.0.0.1` before the capture.
+#[cfg(not(target_endian = "big"))]
+#[test]
+fn test_netlink_kernel_del_request_round_trip() {
+    #[rustfmt::skip]
+    let raw: Vec<u8> = vec![
+        // nlmsghdr: length 52, family ID 0x37, NLM_F_REQUEST | NLM_F_ACK,
+        // sequence 1797602156, port ID 0
+        0x34, 0x00, 0x00, 0x00, 0x37, 0x00, 0x05, 0x00,
+        0x6c, 0x3b, 0x25, 0x6b, 0x00, 0x00, 0x00, 0x00,
+        // genlmsghdr: FOU_CMD_DEL, version 1
+        0x02, 0x01, 0x00, 0x00,
+        // FOU_ATTR_PORT: 5558
+        0x06, 0x00, 0x01, 0x00, 0x15, 0xb6, 0x00, 0x00,
+        // FOU_ATTR_TYPE: FOU_ENCAP_DIRECT
+        0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
+        // FOU_ATTR_AF: AF_INET
+        0x05, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00,
+        // FOU_ATTR_LOCAL_V4: 127.0.0.1
+        0x08, 0x00, 0x06, 0x00, 0x7f, 0x00, 0x00, 0x01,
+    ];
+
+    assert_netlink_round_trip(
+        &raw,
+        &FouMessage::from_parts(
+            FouCmd::Del,
+            vec![
+                FouAttribute::Port(5558),
+                FouAttribute::EncapType(FouEncapType::Direct),
+                FouAttribute::Family(FouAddressFamily::Ipv4),
+                FouAttribute::LocalV4(Ipv4Addr::LOCALHOST),
+            ],
+        ),
+    );
+}
+
 // nlmon capture of the request sent by `ip fou show`.
 #[test]
 fn test_parse_kernel_dump_request() {
