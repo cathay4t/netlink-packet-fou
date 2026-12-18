@@ -4,8 +4,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use netlink_packet_core::{
     DecodeError, DecodeErrorKind, DefaultNla, EmitWriter, EncodeError,
-    ErrorContext, Nla, NlaBuffer, Parseable, append_bytes, append_i32,
-    append_u16_be, parse_i32, parse_u8, parse_u16_be,
+    EncodeErrorKind, ErrorContext, IpProtocol, Nla, NlaBuffer, Parseable,
+    append_bytes, append_i32, append_u16_be, parse_i32, parse_u8, parse_u16_be,
 };
 
 const AF_INET: u8 = 2;
@@ -112,7 +112,11 @@ pub enum FouAttribute {
     /// The address family of the listener and its local and peer addresses.
     Family(FouAddressFamily),
     /// The L4 protocol number to receive, `FOU_ATTR_IPPROTO`.
-    Ipproto(u8),
+    ///
+    /// The kernel emits zero for a GUE listener, which maps to
+    /// [`IpProtocol::Hopopts`] because the wire field is an `IPPROTO_*`
+    /// number.
+    IpProtocol(IpProtocol),
     /// The encapsulation type.
     Encap(FouEncap),
     /// Process remote checksum offload without `CHECKSUM_PARTIAL`.
@@ -143,7 +147,7 @@ impl Nla for FouAttribute {
         match self {
             Self::Port(_) => FOU_ATTR_PORT,
             Self::Family(_) => FOU_ATTR_AF,
-            Self::Ipproto(_) => FOU_ATTR_IPPROTO,
+            Self::IpProtocol(_) => FOU_ATTR_IPPROTO,
             Self::Encap(_) => FOU_ATTR_TYPE,
             Self::RemcsumNopartial => FOU_ATTR_REMCSUM_NOPARTIAL,
             Self::LocalV4(_) => FOU_ATTR_LOCAL_V4,
@@ -162,7 +166,18 @@ impl Nla for FouAttribute {
                 append_u16_be(out, *port);
             }
             Self::Family(family) => out.push((*family).into()),
-            Self::Ipproto(ipproto) => out.push(*ipproto),
+            Self::IpProtocol(ipproto) => {
+                let ipproto = u8::try_from(*ipproto).map_err(|_| {
+                    EncodeError::new(
+                        EncodeErrorKind::InvalidValue,
+                        format!(
+                            "IP protocol {ipproto:?} cannot be encoded in one \
+                             byte"
+                        ),
+                    )
+                })?;
+                out.push(ipproto);
+            }
             Self::Encap(encap) => out.push((*encap).into()),
             Self::RemcsumNopartial => (),
             Self::LocalV4(addr) | Self::PeerV4(addr) => {
@@ -190,9 +205,9 @@ impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
                     .context("invalid FOU_ATTR_AF value")?
                     .into(),
             ),
-            FOU_ATTR_IPPROTO => Self::Ipproto(
+            FOU_ATTR_IPPROTO => Self::IpProtocol(IpProtocol::from(
                 parse_u8(payload).context("invalid FOU_ATTR_IPPROTO value")?,
-            ),
+            )),
             FOU_ATTR_TYPE => Self::Encap(
                 parse_u8(payload)
                     .context("invalid FOU_ATTR_TYPE value")?

@@ -1,9 +1,8 @@
 # TODO
 
-- Decide whether `FouAttribute::Ipproto(u8)` should use
-  `netlink_packet_core::IpProtocol` and whether public acronyms such as
-  `Ipproto` and `RemcsumNopartial` should be normalized. This is an API-breaking
-  change and should be coordinated with `nl-fou`.
+- Decide whether GUE dump replies carrying `FOU_ATTR_IPPROTO = 0` should keep
+  mapping to `IpProtocol::Hopopts` or use a FOU-specific type with an explicit
+  no-protocol variant.
 - Decide whether to rename `FouEncap` to `FouEncapType` and the
   `FouAttribute::Encap` variant to `Type`, matching the kernel spec's
   `encap-type` name.

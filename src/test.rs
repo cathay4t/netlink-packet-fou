@@ -4,8 +4,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use netlink_packet_core::{
-    DecodeErrorKind, DefaultNla, Emitable, NLA_F_NESTED, NLA_F_NET_BYTEORDER,
-    Nla, NlaBuffer, Parseable, ParseableParametrized,
+    DecodeErrorKind, DefaultNla, Emitable, EncodeErrorKind, IpProtocol,
+    NLA_F_NESTED, NLA_F_NET_BYTEORDER, Nla, NlaBuffer, Parseable,
+    ParseableParametrized,
 };
 #[cfg(not(target_endian = "big"))]
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
@@ -136,7 +137,7 @@ fn test_parse_kernel_add_request_ipv6_direct() {
                 FouAttribute::Port(5556),
                 FouAttribute::Encap(FouEncap::Direct),
                 FouAttribute::Family(FouAddressFamily::Ipv6),
-                FouAttribute::Ipproto(17),
+                FouAttribute::IpProtocol(IpProtocol::Udp),
                 FouAttribute::LocalV6(Ipv6Addr::new(
                     0x2001, 0x0db8, 0, 0, 0, 0, 0, 0x10,
                 )),
@@ -183,7 +184,7 @@ fn test_parse_kernel_reply_ipv6() {
                 FouAttribute::Family(FouAddressFamily::Ipv6),
                 FouAttribute::Port(5556),
                 FouAttribute::PeerPort(0),
-                FouAttribute::Ipproto(17),
+                FouAttribute::IpProtocol(IpProtocol::Udp),
                 FouAttribute::Encap(FouEncap::Direct),
                 FouAttribute::IfIndex(0),
                 FouAttribute::LocalV6(Ipv6Addr::new(
@@ -229,7 +230,7 @@ fn test_parse_kernel_reply_ipv4_gue() {
                 FouAttribute::Family(FouAddressFamily::Ipv4),
                 FouAttribute::Port(5555),
                 FouAttribute::PeerPort(6666),
-                FouAttribute::Ipproto(0),
+                FouAttribute::IpProtocol(IpProtocol::Hopopts),
                 FouAttribute::Encap(FouEncap::Gue),
                 FouAttribute::IfIndex(3),
                 FouAttribute::LocalV4(Ipv4Addr::new(192, 0, 2, 10)),
@@ -319,7 +320,7 @@ fn test_parse_kernel_reply_remcsum_nopartial() {
                 FouAttribute::Family(FouAddressFamily::Ipv4),
                 FouAttribute::Port(5557),
                 FouAttribute::PeerPort(6666),
-                FouAttribute::Ipproto(0),
+                FouAttribute::IpProtocol(IpProtocol::Hopopts),
                 FouAttribute::Encap(FouEncap::Gue),
                 FouAttribute::IfIndex(3),
                 FouAttribute::RemcsumNopartial,
@@ -421,7 +422,7 @@ fn test_netlink_kernel_reply_round_trip() {
                 FouAttribute::Family(FouAddressFamily::Ipv4),
                 FouAttribute::Port(5557),
                 FouAttribute::PeerPort(6666),
-                FouAttribute::Ipproto(0),
+                FouAttribute::IpProtocol(IpProtocol::Hopopts),
                 FouAttribute::Encap(FouEncap::Gue),
                 FouAttribute::IfIndex(3),
                 FouAttribute::RemcsumNopartial,
@@ -491,6 +492,33 @@ fn test_enum_conversions() {
 #[test]
 fn test_unspec_command_round_trip() {
     assert_parse_and_emit(&[0x00, 0x01, 0x00, 0x00], &FouMessage::default());
+}
+
+#[test]
+fn test_unknown_ip_protocol_round_trip() {
+    let raw = emit_nla(3, &[253]);
+    let parsed = FouAttribute::parse(&NlaBuffer::new(&raw).unwrap()).unwrap();
+    assert_eq!(parsed, FouAttribute::IpProtocol(IpProtocol::Other(253)));
+
+    let mut emitted = Vec::new();
+    parsed.emit(&mut emitted).unwrap();
+    assert_eq!(emitted, raw);
+}
+
+#[test]
+fn test_ip_protocol_rejects_unrepresentable_value() {
+    for protocol in [
+        IpProtocol::Mptcp,
+        IpProtocol::Other(-1),
+        IpProtocol::Other(256),
+    ] {
+        let mut emitted = Vec::new();
+        let error = FouAttribute::IpProtocol(protocol)
+            .emit(&mut emitted)
+            .unwrap_err();
+        assert_eq!(error.kind(), EncodeErrorKind::InvalidValue);
+        assert!(emitted.is_empty());
+    }
 }
 
 #[test]
