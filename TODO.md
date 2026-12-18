@@ -2,10 +2,6 @@
 
 ## Public API
 
-- Decide whether `FouAttribute::Other(DefaultNla)` should reject raw
-  attributes whose bare kind matches a known FOU attribute. Keeping it open
-  preserves raw wire data, while validation prevents callers from emitting
-  malformed known attributes.
 - Decide whether message emission should validate per-command kernel policy.
   The same attribute enum is used for requests and replies, and kernel replies
   legitimately contain values such as `FouIpProtocol::NoProtocol` that request

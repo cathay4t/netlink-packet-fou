@@ -799,6 +799,20 @@ fn test_attribute_type_flags() {
 }
 
 #[test]
+fn test_other_rejects_known_attribute_kinds() {
+    for kind in 1..=11 {
+        for flags in [0, NLA_F_NESTED, NLA_F_NET_BYTEORDER] {
+            let attribute =
+                FouAttribute::Other(DefaultNla::new(kind | flags, vec![1]));
+            let mut emitted = Vec::new();
+            let error = attribute.emit(&mut emitted).unwrap_err();
+            assert_eq!(error.kind(), EncodeErrorKind::InvalidValue);
+            assert!(emitted.is_empty());
+        }
+    }
+}
+
+#[test]
 fn test_remcsum_nopartial_rejects_nonempty_payloads() {
     for payload in [&[0][..], &[0, 0][..]] {
         let raw = emit_nla(5, payload);

@@ -227,6 +227,9 @@ pub enum FouAttribute {
     /// The signed interface index, serialized in host byte order.
     IfIndex(i32),
     /// An attribute not known by this crate.
+    ///
+    /// Emitting this variant fails when its bare kind matches a known FOU
+    /// attribute, because known wire fields must use their typed variants.
     Other(DefaultNla),
 }
 
@@ -275,7 +278,19 @@ impl Nla for FouAttribute {
                 append_bytes(out, &addr.octets());
             }
             Self::IfIndex(index) => append_i32(out, *index),
-            Self::Other(attr) => return attr.emit_value(out),
+            Self::Other(attr) => {
+                let kind = attr.kind_bare();
+                if is_known_kind(kind) {
+                    return Err(EncodeError::new(
+                        EncodeErrorKind::InvalidValue,
+                        format!(
+                            "known FOU attribute type {kind} must use its \
+                             typed variant"
+                        ),
+                    ));
+                }
+                return attr.emit_value(out);
+            }
         }
         Ok(())
     }
@@ -334,6 +349,23 @@ impl<'a> Parseable<NlaBuffer<'a>> for FouAttribute {
             ),
         })
     }
+}
+
+fn is_known_kind(kind: u16) -> bool {
+    matches!(
+        kind,
+        FOU_ATTR_PORT
+            | FOU_ATTR_AF
+            | FOU_ATTR_IPPROTO
+            | FOU_ATTR_TYPE
+            | FOU_ATTR_REMCSUM_NOPARTIAL
+            | FOU_ATTR_LOCAL_V4
+            | FOU_ATTR_LOCAL_V6
+            | FOU_ATTR_PEER_V4
+            | FOU_ATTR_PEER_V6
+            | FOU_ATTR_PEER_PORT
+            | FOU_ATTR_IFINDEX
+    )
 }
 
 fn parse_flag(payload: &[u8], name: &str) -> Result<(), DecodeError> {
