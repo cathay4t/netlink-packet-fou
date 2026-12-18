@@ -1,0 +1,36 @@
+# Changelog
+## [1.0.0-rc1] - 2026-12-18
+### Breaking changes
+ - API break: use netlink-packet-core 1.0.0 and netlink-packet-generic
+   1.0.0-rc3. (bf9c056)
+ - API break: do not expose public constants. (8521149)
+ - API break: align FOU API with route message conventions. (a78fbf6)
+ - API break: normalize FOU public enum names. (7895a9f)
+ - API break: use a FOU-specific IP protocol type. (db5fe48)
+
+### New features
+ - Add `FouIpProtocol` with an explicit no-protocol value and conversions
+   to and from `IpProtocol`. (db5fe48)
+ - Add unspecified command, address family, and encapsulation values.
+   (a78fbf6, 7895a9f)
+ - Add `FouMessage::from_parts()` and `FouMessage::with_attributes()`.
+   (a78fbf6)
+ - Add `Default` implementations for FOU command and value types.
+   (7895a9f, a78fbf6, db5fe48)
+ - Re-export `IpProtocol` from the crate root. (8507367, db5fe48)
+
+### Bug fixes
+ - Reject non-empty `FOU_ATTR_REMCSUM_NOPARTIAL` payloads. (a78fbf6)
+ - Reject raw encodings of known FOU attributes. (47cd215)
+ - Emit canonical bare kinds for known attributes. (5cda60e)
+ - Preserve nonstandard generic netlink versions. (9f14210)
+ - Keep message emission independent of command policy. (dde71bf)
+ - Add full nlmon round-trip coverage for FOU packets. (b42b425)
+ - Cover FOU delete requests with nlmon capture data. (fb174fd)
+ - Cover explicit `FOU_CMD_GET` with nlmon captures. (91e17e1)
+ - Run nlmon capture fixtures on big-endian targets. (7900f07)
+ - Document the FOU public API and wire semantics. (a78fbf6, 8507367,
+   7895a9f, 5cda60e, dde71bf, 9f14210)
+ - Add an external public API construction test. (7895a9f)
+ - Remove completed FOU TODO list. (1da8884)
+ - Add GitHub CI workflows. (6b14173)
